@@ -1491,67 +1491,26 @@ nj_status vm_invoke(nj_vm *vm, nj_ref obj, const char *cls,
          * bytecode only, so pushing a native frame and calling it would stop
          * with NJ_ERR_HALT. */
         nj_value nret[2];
-        unsigned parks = 0u;
-
-        for (;;) {
-            st = nj_invoke_native(vm, th, m, base, total, nret);
-            if (st != NJ_ERR_TIMEOUT || th->wait_kind != NJ_WAIT_IO ||
-                th->state != NJ_THREAD_WAITING || ++parks > 100000u) {
-                break;
-            }
-            /*
-             * NJ_WAIT_IO (socket read, nothing arrived yet): a C caller owns
-             * this stack and cannot be suspended, and treating the block as
-             * completed - the old behaviour below - hands the caller a
-             * fabricated result (the zeroed return slot), so a
-             * DataInputStream read loop spins at full speed until the read
-             * deadline instead of waiting.  Wait here instead, pumping
-             * frames exactly like the nj_exec pump further down, until the
-             * park deadline, then re-enter the native from the top.  Safe
-             * for the socket natives: their overall deadline lives on the
-             * connection object, not in a local that re-entry would lose.
-             */
-            {
-                int prev_in_c_call = th->in_c_call;
-                int wait_stop = 0;
-                unsigned guard = 0u;
-
-                th->in_c_call = 1;
-                while (th->state == NJ_THREAD_WAITING && vm->running &&
-                       guard++ < 1000000u) {
-                    nj_s8 now = nj_now_ms(vm);
-
-                    if (th->wait_deadline != 0 &&
-                        now >= th->wait_deadline) {
-                        break;
-                    }
-                    if (vm->frame_hook && !vm->in_frame_hook) {
-                        int stop;
-
-                        vm->in_frame_hook = 1;
-                        stop = vm->frame_hook(vm, vm->frame_hook_ud);
-                        vm->in_frame_hook = 0;
-                        if (stop) {
-                            wait_stop = 1;
-                            break;
-                        }
-                    }
-                    if (vm->port && vm->port->sleep_ms) {
-                        vm->port->sleep_ms(vm->port->ud, 1u);
-                    }
-                }
-                th->in_c_call = prev_in_c_call;
-                th->state = NJ_THREAD_RUNNING;
-                th->wait_kind = NJ_WAIT_NONE;
-                th->wait_monitor = NULL;
-                th->wait_deadline = 0;
-                if (wait_stop || !vm->running) {
-                    break;
-                }
-            }
-        }
+        st = nj_invoke_native(vm, th, m, base, total, nret);
         th->nframes = saved_frames;
         th->top = saved_top;
+        if (st == NJ_ERR_TIMEOUT && th->wait_kind == NJ_WAIT_IO) {
+            /*
+             * Socket read parked (NJ_WAIT_IO, nothing arrived yet).  The
+             * caller is C code (e.g. DataInputStream through nj_call_int)
+             * running on a Java thread: propagate the park instead of
+             * converting it to a completed call.  The natives on that path
+             * (nj_lib_io.c) turn it into NJ_ERR_TIMEOUT for the interpreter,
+             * which suspends the thread and retries the whole call on wake
+             * - with partial progress kept on the stream object, because a
+             * re-entered native starts from its first line.  Converting
+             * here, as the old code did, fabricated a 0 result and spun the
+             * caller at full speed until the read deadline.  Waiting here
+             * in C is not an option either: on the web port it would block
+             * the browser main thread for the whole read.
+             */
+            return NJ_ERR_TIMEOUT;
+        }
         if (st == NJ_ERR_TIMEOUT) {
             /* A C caller cannot be suspended; treat the block as completed. */
             st = NJ_OK;
