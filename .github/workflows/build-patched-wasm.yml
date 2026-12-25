@@ -52,12 +52,14 @@ jobs:
         working-directory: nano
         run: node tools/web_test/web_smoke_test.mjs --evidence .local-tools/debug-runs/patched-build
 
-      - name: Verify the patch is inside the built JS
+      - name: Verify the patch is inside the built WASM
         run: |
           ls -lh nano/build/web/js/nj2me.js nano/build/web/js/nj2me.wasm
+          # The JS snippets live as string constants in the WASM binary
+          # (emscripten_run_script_int), not in the JS glue - grep the wasm.
           for pat in __njTcpConnect __njTcpReadInto __njTcpWriteB64 __njTcpClose __njTcpAvailable; do
-            hits=$(grep -c "$pat" nano/build/web/js/nj2me.js || true)
-            echo "$pat occurrences in nj2me.js: $hits"
+            hits=$(grep -a -c "$pat" nano/build/web/js/nj2me.wasm || true)
+            echo "$pat occurrences in nj2me.wasm: $hits"
             test "$hits" -ge 1
           done
 
