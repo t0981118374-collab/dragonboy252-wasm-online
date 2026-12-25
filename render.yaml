@@ -1,0 +1,15 @@
+# Render Blueprint: deploy relay/ as a web service.
+# On render.com: New -> Blueprint -> pick this repo -> Apply.
+# Render reads this file, creates the service, and generates a random
+# RELAY_TOKEN (see it under the service's Environment tab afterwards).
+services:
+  - type: web
+    name: dragonboy-relay
+    runtime: node
+    rootDir: relay
+    buildCommand: npm install
+    startCommand: node relay.mjs
+    healthCheckPath: /healthz
+    envVars:
+      - key: RELAY_TOKEN
+        generateValue: true
