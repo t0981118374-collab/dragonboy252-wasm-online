@@ -1149,10 +1149,49 @@ static int web_pcm_queued(void *ud)
  * fails cleanly, which is the same refusal a socket-less port gives.
  */
 #ifdef __EMSCRIPTEN__
+static int nj_tcp_write_b64(int id, const nj_u1 *buf, int len)
+{
+    /* window.__njTcpWriteB64(id, '<base64>') -> 0 ok, -1 error */
+    static const char tbl[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *script;
+    size_t cap;
+    char *p;
+    int i;
+    int out;
+
+    cap = 80u + (((size_t)len * 4u) / 3u) + 4u;
+    script = (char *)malloc(cap);
+    if (script == NULL) { return -1; }
+    p = script;
+    p += sprintf(p, "window.__njTcpWriteB64?window.__njTcpWriteB64(%d,'", id);
+    for (i = 0; i < len; i += 3) {
+        int rem = len - i;
+        unsigned a = buf[i];
+        unsigned b = rem > 1 ? buf[i + 1] : 0u;
+        unsigned c = rem > 2 ? buf[i + 2] : 0u;
+
+        *p++ = tbl[(a >> 2) & 63u];
+        *p++ = tbl[(((a & 3u) << 4) | (b >> 4)) & 63u];
+        *p++ = rem > 1 ? tbl[(((b & 15u) << 2) | (c >> 6)) & 63u] : '=';
+        *p++ = rem > 2 ? tbl[c & 63u] : '=';
+    }
+    p += sprintf(p, "'):-1");
+    (void)p;
+    out = emscripten_run_script_int(script);
+    free(script);
+    return out;
+}
+
 static void *web_socket_connect(void *ud, const char *url, nj_u4 timeout_ms,
                                 nj_socket_info *info, char *err, nj_size err_cap)
 {
+    char hostport[256];
+    char script[640];
+    size_t hlen;
+    size_t i;
     int id;
+    int need;
 
     (void)ud;
     (void)timeout_ms;   /* dialling is async in JS; reads report "not yet" */
@@ -1163,16 +1202,28 @@ static void *web_socket_connect(void *ud, const char *url, nj_u4 timeout_ms,
         }
         return NULL;
     }
-    id = EM_ASM_INT({
-        const u = UTF8ToString($0);
-        if (typeof window.__njTcpConnect !== 'function') {
-            console.warn('[nj-tcp] chua co JS bridge cho', u);
-            return 0;
-        }
-        const tid = window.__njTcpConnect(u) | 0;
-        console.info('[nj-tcp] connect socket://' + u + ' -> id ' + tid);
-        return tid;
-    }, url + 9);
+    /* Copy "host:port" into the JS snippet; refuse anything that could
+     * break out of the quoted JS string. */
+    hlen = strlen(url + 9);
+    if (hlen == 0u || hlen >= sizeof(hostport)) { return NULL; }
+    for (i = 0; i < hlen; i++) {
+        char ch = url[9 + i];
+        int ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                 (ch >= '0' && ch <= '9') || ch == '.' || ch == ':' ||
+                 ch == '-' || ch == '_';
+        if (!ok) { return NULL; }
+        hostport[i] = ch;
+    }
+    hostport[hlen] = '\0';
+    need = snprintf(script, sizeof(script),
+        "(function(){var u='%s';"
+        "if(typeof window.__njTcpConnect!=='function')"
+        "{console.warn('[nj-tcp] chua co JS bridge cho',u);return 0;}"
+        "var id=window.__njTcpConnect(u)|0;"
+        "console.info('[nj-tcp] connect socket://'+u+' -> id '+id);"
+        "return id;})()", hostport);
+    if (need < 0 || (size_t)need >= sizeof(script)) { return NULL; }
+    id = emscripten_run_script_int(script);
     if (id <= 0) {
         if (err != NULL && err_cap > 0u) {
             snprintf(err, err_cap, "socket bridge unavailable");
@@ -1185,13 +1236,13 @@ static void *web_socket_connect(void *ud, const char *url, nj_u4 timeout_ms,
 
         memset(info, 0, sizeof(*info));
         if (colon != NULL && colon != host && colon[1] != '\0') {
-            size_t hlen = (size_t)(colon - host);
+            size_t n = (size_t)(colon - host);
 
-            if (hlen >= sizeof(info->address)) {
-                hlen = sizeof(info->address) - 1u;
+            if (n >= sizeof(info->address)) {
+                n = sizeof(info->address) - 1u;
             }
-            memcpy(info->address, host, hlen);
-            info->address[hlen] = '\0';
+            memcpy(info->address, host, n);
+            info->address[n] = '\0';
             info->port = atoi(colon + 1);
         } else {
             snprintf(info->address, sizeof(info->address), "%s", host);
@@ -1203,34 +1254,42 @@ static void *web_socket_connect(void *ud, const char *url, nj_u4 timeout_ms,
 static int web_socket_read(void *ud, void *handle, nj_u1 *buf, int len,
                            nj_u4 timeout_ms)
 {
+    char script[256];
     int id;
+    int n;
+    int pos;
 
     (void)ud;
     (void)timeout_ms;
     if (handle == NULL || len < 0 || (buf == NULL && len > 0)) { return -1; }
     if (len == 0) { return 0; }
     id = (int)(size_t)handle;
-    return EM_ASM_INT({
-        if (typeof window.__njTcpReadInto !== 'function') { return -1; }
-        const out = window.__njTcpReadInto($0, $2);
-        if (out === -1) {
-            console.info('[nj-tcp] read dong/loi tren socket id ' + $0);
-            return -1;
-        }
-        if (!out || out.length === 0) { return 0; }
-        let heap = null;
-        if (typeof HEAPU8 !== 'undefined') { heap = HEAPU8; }
-        if (!heap || heap.length === 0) {
-            try { heap = Module.HEAPU8; } catch (e) { /* ignore */ }
-        }
-        if (!heap || heap.length === 0) {
-            try { heap = new Uint8Array(wasmMemory.buffer); } catch (e) { /* ignore */ }
-        }
-        if (!heap || heap.length === 0) { return -1; }
-        const n = Math.min(out.length, $2);
-        heap.set(out.subarray(0, n), $1);
-        return n;
-    }, id, buf, len);
+    /* Stash the JS-side chunk on window, then pull it back four bytes at a
+     * time packed into one int (no EM_ASM - this TU builds as strict C99). */
+    snprintf(script, sizeof(script),
+        "window.__njTcpReadInto?(function(){"
+        "window.__njTcpChunk=window.__njTcpReadInto(%d,%d);"
+        "if(window.__njTcpChunk===-1)"
+        "{console.info('[nj-tcp] read dong/loi tren socket id '+%d);return -1;}"
+        "return window.__njTcpChunk?window.__njTcpChunk.length:0;})():-1",
+        id, len, id);
+    n = emscripten_run_script_int(script);
+    if (n <= 0) { return n; }
+    if (n > len) { n = len; }
+    for (pos = 0; pos < n; pos += 4) {
+        unsigned v;
+
+        snprintf(script, sizeof(script),
+            "window.__njTcpChunk[%d]|(window.__njTcpChunk[%d]<<8)|"
+            "(window.__njTcpChunk[%d]<<16)|(window.__njTcpChunk[%d]<<24)",
+            pos, pos + 1, pos + 2, pos + 3);
+        v = (unsigned)emscripten_run_script_int(script);
+        buf[pos] = (nj_u1)(v & 0xffu);
+        if (pos + 1 < n) { buf[pos + 1] = (nj_u1)((v >> 8) & 0xffu); }
+        if (pos + 2 < n) { buf[pos + 2] = (nj_u1)((v >> 16) & 0xffu); }
+        if (pos + 3 < n) { buf[pos + 3] = (nj_u1)((v >> 24) & 0xffu); }
+    }
+    return n;
 }
 
 static int web_socket_write(void *ud, void *handle, const nj_u1 *buf, int len)
@@ -1241,41 +1300,31 @@ static int web_socket_write(void *ud, void *handle, const nj_u1 *buf, int len)
     if (handle == NULL || len < 0 || (buf == NULL && len > 0)) { return -1; }
     if (len == 0) { return 0; }
     id = (int)(size_t)handle;
-    return EM_ASM_INT({
-        if (typeof window.__njTcpWrite !== 'function') { return -1; }
-        let heap = null;
-        if (typeof HEAPU8 !== 'undefined') { heap = HEAPU8; }
-        if (!heap || heap.length === 0) {
-            try { heap = Module.HEAPU8; } catch (e) { /* ignore */ }
-        }
-        if (!heap || heap.length === 0) {
-            try { heap = new Uint8Array(wasmMemory.buffer); } catch (e) { /* ignore */ }
-        }
-        if (!heap || heap.length === 0) { return -1; }
-        const bytes = heap.slice($1, $1 + $2);
-        return window.__njTcpWrite($0, bytes) === 0 ? $2 : -1;
-    }, id, buf, len);
+    return nj_tcp_write_b64(id, buf, len) == 0 ? len : -1;
 }
 
 static void web_socket_close(void *ud, void *handle)
 {
+    char script[128];
+
     (void)ud;
     if (handle == NULL) { return; }
-    EM_ASM({
-        if (typeof window.__njTcpClose === 'function') {
-            window.__njTcpClose($0);
-        }
-    }, (int)(size_t)handle);
+    snprintf(script, sizeof(script),
+        "if(window.__njTcpClose){window.__njTcpClose(%d);}0",
+        (int)(size_t)handle);
+    (void)emscripten_run_script_int(script);
 }
 
 static int web_socket_available(void *ud, void *handle)
 {
+    char script[128];
+
     (void)ud;
     if (handle == NULL) { return -1; }
-    return EM_ASM_INT({
-        if (typeof window.__njTcpAvailable !== 'function') { return -1; }
-        return window.__njTcpAvailable($0) | 0;
-    }, (int)(size_t)handle);
+    snprintf(script, sizeof(script),
+        "window.__njTcpAvailable?window.__njTcpAvailable(%d)|0:-1",
+        (int)(size_t)handle);
+    return emscripten_run_script_int(script);
 }
 #endif /* __EMSCRIPTEN__ */
 
