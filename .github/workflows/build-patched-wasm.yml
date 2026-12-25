@@ -28,10 +28,13 @@ jobs:
         run: |
           cp patch/nj_web.c nano/src/port/web/nj_web.c
           cp patch/nj_lib_socket.c nano/src/midp/nj_lib_socket.c
+          cp patch/nj_internal.h nano/src/core/nj_internal.h
+          cp patch/nj_interp.c nano/src/core/nj_interp.c
           echo "patched hooks in source:"
           grep -c __njTcpConnect nano/src/port/web/nj_web.c
           echo "park-on-empty-read in source:"
           grep -c F_RDBY nano/src/midp/nj_lib_socket.c
+          grep -c NJ_WAIT_IO nano/src/core/nj_internal.h nano/src/core/nj_interp.c nano/src/midp/nj_lib_socket.c
 
       - name: Set up Node.js (for the smoke test)
         uses: actions/setup-node@v5
