@@ -28,6 +28,7 @@ jobs:
         run: |
           cp patch/nj_web.c nano/src/port/web/nj_web.c
           cp patch/nj_lib_socket.c nano/src/midp/nj_lib_socket.c
+          cp patch/nj_lib_io.c nano/src/midp/nj_lib_io.c
           cp patch/nj_internal.h nano/src/core/nj_internal.h
           cp patch/nj_interp.c nano/src/core/nj_interp.c
           cp patch/nj_vm.c nano/src/core/nj_vm.c
