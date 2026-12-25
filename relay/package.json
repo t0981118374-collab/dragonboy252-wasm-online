@@ -1,0 +1,15 @@
+{
+  "name": "dragonboy-ws-tcp-relay",
+  "private": true,
+  "type": "module",
+  "description": "TCP-over-WebSocket relay for the nano_j2me DragonBoy web page (see src/nano/socketbridge.js).",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node relay.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.17.0"
+  }
+}
