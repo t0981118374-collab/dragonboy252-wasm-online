@@ -6,11 +6,9 @@ name: Build patched nano WASM
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -71,3 +69,17 @@ jobs:
             nano/build/web/js/nj2me.js
             nano/build/web/js/nj2me.wasm
           if-no-files-found: error
+
+      # Artifact zips redirect to blob storage with the Authorization header
+      # attached, which breaks plain downloads; publishing the two files to
+      # a throwaway branch makes them fetchable as raw files instead.
+      - name: Publish outputs to build-output branch
+        run: |
+          mkdir -p dist
+          cp nano/build/web/js/nj2me.js nano/build/web/js/nj2me.wasm dist/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/nj2me.js dist/nj2me.wasm
+          git commit -m "Patched nj2me build (run ${GITHUB_RUN_ID})"
+          git push --force origin HEAD:refs/heads/build-output
+          echo "published to branch build-output: dist/nj2me.js dist/nj2me.wasm"
