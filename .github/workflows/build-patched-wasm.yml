@@ -1,0 +1,69 @@
+# Build nano_j2me WebAssembly WITH the TCP socket patch (patch/nj_web.c),
+# which adds web_socket_connect/read/write/close/available hooks that call
+# window.__njTcp* in the host page. Upstream lucinhu/nano_j2me is pinned to
+# one commit so the patched file always matches the headers it builds against.
+name: Build patched nano WASM
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out this repo (patch + relay)
+        uses: actions/checkout@v5
+
+      - name: Check out upstream nano_j2me (pinned)
+        uses: actions/checkout@v5
+        with:
+          repository: lucinhu/nano_j2me
+          ref: 455823220e3793c2a0f0002817b97e6a7e220deb
+          path: nano
+
+      - name: Apply the socket patch
+        run: |
+          cp patch/nj_web.c nano/src/port/web/nj_web.c
+          echo "patched hooks in source:"
+          grep -c __njTcpConnect nano/src/port/web/nj_web.c
+
+      - name: Set up Node.js (for the smoke test)
+        uses: actions/setup-node@v5
+        with:
+          node-version: 20
+
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: 7.0.0
+          actions-cache-folder: emsdk-cache
+
+      - name: Build the browser port
+        working-directory: nano
+        run: bash tools/build_web.sh
+
+      - name: Smoke-test the built module (evidence only)
+        continue-on-error: true
+        working-directory: nano
+        run: node tools/web_test/web_smoke_test.mjs --evidence .local-tools/debug-runs/patched-build
+
+      - name: Verify the patch is inside the built JS
+        run: |
+          ls -lh nano/build/web/js/nj2me.js nano/build/web/js/nj2me.wasm
+          hits=$(grep -c __njTcpConnect nano/build/web/js/nj2me.js || true)
+          echo "__njTcpConnect occurrences in nj2me.js: $hits"
+          test "$hits" -ge 3
+
+      - name: Upload nj2me.js + nj2me.wasm
+        uses: actions/upload-artifact@v7
+        with:
+          name: nj2me-patched
+          path: |
+            nano/build/web/js/nj2me.js
+            nano/build/web/js/nj2me.wasm
+          if-no-files-found: error
