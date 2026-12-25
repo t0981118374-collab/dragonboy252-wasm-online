@@ -55,9 +55,11 @@ jobs:
       - name: Verify the patch is inside the built JS
         run: |
           ls -lh nano/build/web/js/nj2me.js nano/build/web/js/nj2me.wasm
-          hits=$(grep -c __njTcpConnect nano/build/web/js/nj2me.js || true)
-          echo "__njTcpConnect occurrences in nj2me.js: $hits"
-          test "$hits" -ge 3
+          for pat in __njTcpConnect __njTcpReadInto __njTcpWriteB64 __njTcpClose __njTcpAvailable; do
+            hits=$(grep -c "$pat" nano/build/web/js/nj2me.js || true)
+            echo "$pat occurrences in nj2me.js: $hits"
+            test "$hits" -ge 1
+          done
 
       - name: Upload nj2me.js + nj2me.wasm
         uses: actions/upload-artifact@v7
