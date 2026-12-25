@@ -921,7 +921,15 @@ static const nj_builtin_method sockimpl_methods[] = {
 
 static const nj_builtin_field sockstream_fields[] = {
     FLD(F_CONN,    "L" NJ_C_SOCKIMPL ";", 0),
-    FLD(F_SCLOSED, "Z", 0)
+    FLD(F_SCLOSED, "Z", 0),
+    /* NJ_WAIT_IO resume state for readFully/readUTF progress (nj_lib_io.c
+     * keeps its partial counts here, keyed by buffer+off+len). */
+    FLD("njRfDone", "I", 0),
+    FLD("njRfLen", "I", 0),
+    FLD("njRfOff", "I", 0),
+    FLD("njRfBuf", "[B", 0),
+    FLD("njVal", "J", 0),
+    FLD("njCnt", "I", 0)
 };
 
 /* The two stream classes are java.io.InputStream/OutputStream subclasses, so
