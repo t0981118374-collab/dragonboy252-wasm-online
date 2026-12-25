@@ -350,6 +350,16 @@ static nj_status interp_invoke(nj_vm *vm, nj_thread *th, nj_method *target,
 
         if (st == NJ_ERR_TIMEOUT) {
             /* Blocking native: deliver the result and suspend the thread. */
+            if (th->wait_kind == NJ_WAIT_IO) {
+                /* The call is retried whole on wake (the invoke site rewinds
+                 * the pc), so the operand stack must look exactly as it did
+                 * before the call - arguments in place, no result pushed.
+                 * Pushing the fabricated result here (as below) shifted the
+                 * stack by one slot on re-entry and the retry read its
+                 * receiver from the wrong slot. */
+                *sp_io = argbase + total;
+                return NJ_ERR_TIMEOUT;
+            }
             if (target->ret_ptype != NJ_PT_VOID) {
                 *(*sp_io) = ret[0];
                 (*sp_io)++;
