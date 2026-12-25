@@ -1,0 +1,74 @@
+# Run the WS->TCP relay (relay/relay.mjs) on a GitHub-hosted runner and
+# expose it through a Cloudflare quick tunnel. Quick tunnels need no
+# Cloudflare account and no tunnel token/key: cloudflared just prints a
+# random https://*.trycloudflare.com URL, which we publish to the
+# relay-live branch as relay-url.txt (wss:// form).
+# Limits: one run lasts at most ~6 hours; the URL changes every run.
+# Only dispatch this when you actually want to play/test.
+name: Run relay (temporary tunnel)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: relay
+  cancel-in-progress: true
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 20
+
+      - name: Install relay dependencies
+        working-directory: relay
+        run: npm install --no-audit --no-fund
+
+      - name: Start relay + tunnel and publish the URL
+        run: |
+          set -e
+          PORT=8080 nohup node relay/relay.mjs > relay.log 2>&1 &
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          test -n "$ok"
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
+          chmod +x cloudflared
+          nohup ./cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > tunnel.log 2>&1 &
+          URL=""
+          for i in $(seq 1 60); do
+            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | head -1 || true)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          test -n "$URL"
+          WS="wss://${URL#https://}"
+          echo "RELAY_WS_URL=$WS" >> "$GITHUB_ENV"
+          echo "Relay URL: $WS" >> "$GITHUB_STEP_SUMMARY"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf '%s\n' "$WS" > relay-url.txt
+          git add relay-url.txt
+          git commit -m "relay-url run ${GITHUB_RUN_ID}"
+          git push --force origin HEAD:refs/heads/relay-live
+          echo "published relay-url.txt to relay-live branch: $WS"
+
+      - name: Keep relay alive (cancel the run to stop)
+        run: |
+          echo "Relay dang chay tai $RELAY_WS_URL"
+          while true; do
+            sleep 60
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null || { echo "relay died:"; cat relay.log; exit 1; }
+          done
