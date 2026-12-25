@@ -552,10 +552,18 @@ static int stream_read(nj_vm *vm, nj_thread *th, nj_ref self, nj_u1 *dst,
             (void)io_fail(vm, "the read timed out");
             return -2;
         }
-        /* Nothing yet: park briefly and let the native be re-entered.
-         * The interpreter resumes it at the invoke, so the buffer
-         * arguments (this, array, off, len) are all still intact. */
-        (void)nj_thread_sleep(vm, th, 5);
+        /* Nothing yet: park as NJ_WAIT_IO. The interpreter rewinds to
+         * the invoke for this kind (see nj_interp.c), so the native is
+         * re-entered from the top on wake - a plain Thread.sleep park
+         * would instead deliver a bogus 0 result and continue past the
+         * call, which spins the caller at full speed. The deadline is
+         * the backstop wake (16 ms poll); the read deadline above is
+         * what finally times out. */
+        th->wait_kind = NJ_WAIT_IO;
+        th->wait_monitor = NULL;
+        th->wait_ready = 0u;
+        th->wait_deadline = now + 16 < by ? now + 16 : by;
+        th->state = NJ_THREAD_WAITING;
         return -3;
     }
     sset_long(vm, conn, NJ_C_SOCKIMPL, F_RDBY, "J", 0);
